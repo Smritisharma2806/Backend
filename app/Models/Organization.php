@@ -34,6 +34,11 @@ class Organization extends Model
         )->withPivot('id', 'status', 'joined_at')
          ->withTimestamps();
     }
+    // One-to-many relationship with clients
+    public function clients()
+{
+    return $this->hasMany(Client::class);
+}
 
     // One-to-many relationship with employees
     /*public function employees()
