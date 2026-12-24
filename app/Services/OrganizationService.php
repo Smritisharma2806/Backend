@@ -25,6 +25,18 @@ class OrganizationService
             return $organization->load('users');
         });
     }
+    
+
+    public function belongsToActiveOrganization(
+    User $user,
+    int $organizationId
+): bool {
+    return $user->organizations()
+        ->where('organizations.id', $organizationId)
+        ->wherePivot('status', 'active')
+        ->exists();
+}
+
 
     // Get all organizations belonging to a user
     public function getOrganizationsForUser(User $user)
@@ -35,13 +47,13 @@ class OrganizationService
     }
 
     // Get one organization only if the user is a member
-    public function getOrganizationForUser( User $user, int $organizationId): Organization 
+    public function getOrganizationForUser( User $user, int $organizationId ): Organization
     {
         return $user->organizations()
             ->where('organizations.id', $organizationId)
+            ->wherePivot('status', 'active')
             ->firstOrFail();
     }
-
     // Update an organization belonging to the user
     public function updateOrganization(User $user, int $organizationId, array $data ): Organization
     {
