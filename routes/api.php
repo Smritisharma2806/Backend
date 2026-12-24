@@ -41,36 +41,25 @@ Route::prefix('v1')->group(function () {
     // Delete organization
     Route::delete('/organizations/{id}', [OrganizationController::class, 'destroy']);
 
-// Client Routes
 
-Route::get('/clients/by-contact-email', [ClientController::class, 'findClientIdByContactEmail']);
+    // Client Routes
 
-Route::get('/clients', [ClientController::class, 'index']);
+    // Client listing and filtering
+    Route::get('/clients/filtered', [ClientController::class, 'indexWithFilters']);
+    Route::get('/clients/by-contact-email/{email}', [ClientController::class, 'findClientIdByContactEmail']);
 
-Route::post('/clients', [ClientController::class, 'store']);
+    // Client CRUD
+    Route::get('/clients', [ClientController::class, 'index']);
+    Route::post('/clients', [ClientController::class, 'store']);
+    Route::get('/clients/{id}', [ClientController::class, 'show']);
+    Route::put('/clients/{id}', [ClientController::class, 'update']);
+    Route::patch('/clients/{id}', [ClientController::class, 'update']);
+    Route::delete('/clients/{id}', [ClientController::class, 'destroy']);
 
-// Fetch detailed client information
-Route::get('/clients/{id}/details', [ClientController::class, 'viewDetail']);
-
-Route::get(
-    '/clients/{id}/organization-users',
-    [ClientController::class, 'getClientUsersAndOrganizations']
-);
-
-Route::get(
-    '/clients/{id}/efficiency',
-    [ClientController::class, 'getClientEfficiency']
-);
-
-// Fetch a single client
-Route::get('/clients/{id}', [ClientController::class, 'show']);
-
-Route::put('/clients/{id}', [ClientController::class, 'update']);
-
-Route::patch('/clients/{id}', [ClientController::class, 'update']);
-
-Route::delete('/clients/{id}', [ClientController::class, 'destroy']);
-
+    // Additional client endpoints
+    Route::get('/clients/{id}/details', [ClientController::class, 'viewDetail']);
+    Route::get('/clients/{id}/organization-users', [ClientController::class, 'getClientUsersAndOrganizations']);
+    Route::get('/clients/{id}/efficiency', [ClientController::class, 'getClientEfficiency']);
 
 
 

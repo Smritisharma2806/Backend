@@ -3,60 +3,46 @@
 namespace App\Http\Controllers\Api\V1;
 use Illuminate\Http\Request;
 use App\Http\Controllers\Controller;
-use App\Http\Requests\StoreClientRequest;
-use App\Http\Requests\UpdateClientRequest;
-use App\Http\Resources\ClientResource;
-use App\Services\ClientService;
+use App\Models\Client;
+use App\Models\ClientContact;
+use App\Models\ClientProject;
+use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Validator;
-use App\Http\Resources\ClientProjectResource;
-use Illuminate\Database\Eloquent\ModelNotFoundException;
-
 
 class ClientController extends Controller
 {
-    protected $clientService;
-
-    public function __construct(ClientService $clientService)
-    {
-        $this->clientService = $clientService;
-    }
-
-
-
+  
 
     // Find client IDs using contact email
-public function findClientIdByContactEmail(Request $request)
+
+public function findClientIdByContactEmail($email)
 {
-    // Validate email
-    $validator = Validator::make(
-        $request->all(),
-        [
-            'email' => ['required', 'email'],
-        ]
-    );
-
-    if ($validator->fails()) {
-        return response()->json([
-            'success' => false,
-            'message' => 'Validation failed.',
-            'errors' => $validator->errors(),
-            'data' => [],
-        ], 422);
-    }
-
     try {
-        $clientIds = $this->clientService->getClientIdsByContactEmail(
-            $request->input('email')
-        );
+        // Validate email format
+        if (empty($email) || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'A valid email parameter is required.',
+                'data' => [],
+            ], 422);
+        }
 
-        if ($clientIds->isEmpty()) {
+        // Find contacts with the given email
+        $contacts = ClientContact::where('email', $email)->get();
+
+        if ($contacts->isEmpty()) {
             return response()->json([
                 'success' => false,
                 'message' => 'No clients found for the given email.',
                 'data' => [],
             ], 404);
         }
+
+        // Get unique client IDs
+        $clientIds = $contacts
+            ->pluck('client_id')
+            ->unique()
+            ->values();
 
         return response()->json([
             'success' => true,
@@ -69,7 +55,7 @@ public function findClientIdByContactEmail(Request $request)
     } catch (\Throwable $e) {
 
         Log::error('Error finding clients by contact email', [
-            'email' => $request->input('email'),
+            'email' => $email,
             'error' => $e->getMessage(),
         ]);
 
@@ -83,145 +69,555 @@ public function findClientIdByContactEmail(Request $request)
 }
 
 
-
-    // Get all clients
-  
-public function index(Request $request)
-{
-    // Get only the supported filter parameters
-    $filters = $request->only([
-        'organization_id',
-        'search',
-        'status',
-        'sort',
-        'page',
-        'pageSize',
-    ]);
-
-    // Fetch filtered and paginated clients
-    $clients = $this->clientService->getAllClients($filters);
-
-    // Format client records using ClientResource
-    $formattedClients = ClientResource::collection(
-        $clients->getCollection()
-    );
-
-    return response()->json([
-        'success' => true,
-        'message' => 'Clients fetched successfully',
-
-        'data' => $formattedClients,
-
-        'pagination' => [
-            'page' => $clients->currentPage(),
-            'limit' => $clients->perPage(),
-            'total' => $clients->total(),
-            'totalPages' => $clients->lastPage(),
-            'hasPrev' => $clients->previousPageUrl() !== null,
-            'hasNext' => $clients->nextPageUrl() !== null,
-            'prev_page' => $clients->currentPage() > 1
-                ? $clients->currentPage() - 1
-                : null,
-            'next_page' => $clients->hasMorePages()
-                ? $clients->currentPage() + 1
-                : null,
-        ],
-
-        'filters' => [
-            'organization_id' => $filters['organization_id'] ?? null,
-            'search' => $filters['search'] ?? null,
-            'status' => $filters['status'] ?? null,
-            'sort' => $filters['sort'] ?? 'latest',
-        ],
-    ]);
-}
-
-
-    // Create a client
-    public function store(StoreClientRequest $request)
-    {
-        $client = $this->clientService->createClient(
-            $request->validated()
-        );
-
-        return response()->json([
-            'message' => 'Client created successfully',
-            'data' => new ClientResource($client)
-        ], 201);
-    }
-
-    // Get a single client
-    public function show(int $id)
-    {
-        $client = $this->clientService->getClientById($id);
-
-        return new ClientResource($client);
-    }
-
-    // Update a client
-    public function update(UpdateClientRequest $request, int $id)
-    {
-        $client = $this->clientService->updateClient(
-            $id,
-            $request->validated()
-        );
-
-        return response()->json([
-            'message' => 'Client updated successfully',
-            'data' => new ClientResource($client)
-        ]);
-    }
-
-    // Delete a client
-    public function destroy(int $id)
-    {
-        $this->clientService->deleteClient($id);
-
-        return response()->json([
-            'message' => 'Client deleted successfully'
-        ]);
-    }
-
-   
-   // Fetch detailed client information
-public function viewDetail(int $id)
+public function indexWithFilters(Request $request)
 {
     try {
-        $client = $this->clientService->getClientDetails($id);
+        // Start client query
+        $query = Client::query()->with('organization');
 
-        $projects = $client->projects;
+        // Get filters
+        $filters = $request->input('filters', []);
 
-        $statistics = [
-            'total_projects' => $projects->count(),
+        // Organization filter
+        $organizationId = $request->input(
+            'organization_id',
+            $filters['organization_id'] ?? null
+        );
 
-            'pending_projects' => $projects->where('status', 'pending')->count(),
+        if (!empty($organizationId)) {
+            $query->where('organization_id', $organizationId);
+        }
 
-            'ongoing_projects' => $projects->where('status', 'ongoing')->count(),
+        // Search by client name, email or phone
+        $search = $request->input('search', $filters['search'] ?? null);
 
-            'completed_projects' => $projects->where('status', 'completed')->count(),
+        if (!empty($search)) {
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'like', '%' . $search . '%')
+                  ->orWhere('email', 'like', '%' . $search . '%')
+                  ->orWhere('phone', 'like', '%' . $search . '%');
+            });
+        }
 
-            'cancelled_projects' => $projects->where('status', 'cancelled')->count(),
+        // Filter by status
+        $status = $request->input('status', $filters['status'] ?? null);
 
-            'total_budget' => $projects->sum('budget'),
+        if ($status !== null && $status !== '') {
+            $query->where('status', $status);
+        }
+
+        // Normalize sorting input
+        $sortInput = $request->input('sort', [
+            'field' => $request->input('sortBy', 'created_at'),
+            'direction' => $request->input('sortOrder', 'desc'),
+        ]);
+
+        $sortField = $sortInput['field']
+            ?? $request->input('sortBy', 'created_at');
+
+        $sortDirection = strtolower(
+            $sortInput['direction']
+            ?? $request->input('sortOrder', 'desc')
+        );
+
+        // Allow only valid database columns for sorting
+        $allowedSortFields = [
+            'id',
+            'name',
+            'email',
+            'phone',
+            'status',
+            'created_at',
+            'updated_at',
         ];
+
+        if (!in_array($sortField, $allowedSortFields, true)) {
+            $sortField = 'created_at';
+        }
+
+        if (!in_array($sortDirection, ['asc', 'desc'], true)) {
+            $sortDirection = 'desc';
+        }
+
+        $query->orderBy($sortField, $sortDirection);
+
+        // Pagination
+        $pageSize = (int) $request->input('pageSize', 10);
+
+        $pageSize = max(1, min($pageSize, 100));
+
+        $clients = $query->paginate($pageSize);
+
+        // Format client response
+        $formattedClients = ClientResource::collection(
+            $clients->getCollection()
+        )->resolve($request);
 
         return response()->json([
             'success' => true,
-            'message' => 'Client details fetched successfully.',
-            'data' => [
-                'client' => new ClientResource($client),
-                'projects' => ClientProjectResource::collection($projects),
-                'statistics' => $statistics,
+            'message' => 'Clients fetched successfully.',
+            'data' => $formattedClients,
+
+            'pagination' => [
+                'page' => $clients->currentPage(),
+                'limit' => $clients->perPage(),
+                'total' => $clients->total(),
+                'totalPages' => $clients->lastPage(),
+                'hasPrev' => $clients->currentPage() > 1,
+                'hasNext' => $clients->hasMorePages(),
+                'prev_page' => $clients->currentPage() > 1
+                    ? $clients->currentPage() - 1
+                    : null,
+                'next_page' => $clients->hasMorePages()
+                    ? $clients->currentPage() + 1
+                    : null,
             ],
+
+            'filters' => [
+                'organization_id' => $organizationId,
+                'search' => $search,
+                'status' => $status,
+            ],
+
         ], 200);
 
-    } catch (ModelNotFoundException $e) {
+    } catch (\Throwable $e) {
+
+        Log::error('Error fetching filtered clients', [
+            'error' => $e->getMessage(),
+        ]);
 
         return response()->json([
             'success' => false,
-            'message' => 'Client not found.',
+            'message' => 'Failed to fetch clients.',
+            'error' => config('app.debug') ? $e->getMessage() : null,
+            'data' => [],
+        ], 500);
+    }
+}
+
+
+
+    // Get all clients
+  
+
+public function index(Request $request)
+{
+    try {
+        $perPage = $request->get('per_page', 10);
+        $page = (int) $request->get('page', 1);
+        $search = $request->get('search');
+        $mode = $request->get('mode');
+        $organizationId = $request->get('organization_id');
+
+        // Base query
+        $query = Client::with([
+            'contacts',
+            'projects',
+            'organization',
+        ]);
+
+        // Filter by organization
+        if (!empty($organizationId)) {
+            $query->where('organization_id', $organizationId);
+        }
+
+        // Search filter
+        if (!empty($search)) {
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'like', '%' . $search . '%')
+                  ->orWhere('email', 'like', '%' . $search . '%')
+                  ->orWhere('phone', 'like', '%' . $search . '%');
+            });
+        }
+
+        // If fetching all clients
+        if ($perPage === 'all') {
+
+            $clients = $query->get();
+
+            // MODE = 1 or MODE = 3: Custom response
+            if ($mode == 1 || $mode == 3) {
+
+                $clients = $clients->map(function ($client) use ($mode) {
+
+                    $data = [
+                        'client_name' => $client->name ?? '-',
+                        'client_email' => $client->email ?? '-',
+                        'client_phone' => $client->phone ?? '-',
+                        'client_address' => $client->address ?? '-',
+                        'website' => $client->website ?? '-',
+                        'status' => $client->status,
+                        'organization_name' => $client->organization?->name ?? '-',
+                    ];
+
+                    if ($mode == 3) {
+                        $data['id'] = $client->id;
+                    }
+
+                    return $data;
+                });
+            }
+
+        } else {
+
+            // Pagination
+            $perPage = max(1, min((int) $perPage, 100));
+
+            $clients = $query->paginate(
+                $perPage,
+                ['*'],
+                'page',
+                max(1, $page)
+            );
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Clients fetched successfully.',
+            'data' => $clients,
+        ], 200);
+
+    } catch (\Throwable $e) {
+
+        Log::error('Error fetching clients', [
+            'error' => $e->getMessage(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Failed to fetch clients.',
+            'error' => config('app.debug') ? $e->getMessage() : null,
+            'data' => [],
+        ], 500);
+    }
+}
+   
+
+
+  public function store(Request $request)
+{
+    try {
+        $data = $request->validate([
+            'organization_id' => 'required|integer|exists:organizations,id',
+
+            'name' => [
+                'required',
+                'string',
+                'max:255',
+                Rule::unique('clients', 'name')
+                    ->where(function ($query) use ($request) {
+                        return $query->where(
+                            'organization_id',
+                            $request->organization_id
+                        );
+                    }),
+            ],
+
+            'email' => 'nullable|email|max:255',
+            'phone' => 'nullable|string|max:20',
+            'address' => 'nullable|string',
+            'website' => 'nullable|string|max:255',
+            'status' => 'sometimes|boolean',
+        ]);
+
+        $client = Client::create($data);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Client created successfully.',
+            'data' => $client,
+        ], 201);
+
+    } catch (\Illuminate\Validation\ValidationException $e) {
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Validation failed.',
+            'errors' => $e->errors(),
             'data' => null,
-        ], 404);
+        ], 422);
+
+    } catch (\Throwable $e) {
+
+        Log::error('Error creating client', [
+            'error' => $e->getMessage(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Failed to create client.',
+            'error' => config('app.debug') ? $e->getMessage() : null,
+            'data' => null,
+        ], 500);
+    }
+}
+
+   public function show($id)
+{
+    try {
+        $client = Client::with([
+            'organization',
+            'contacts',
+            'projects',
+        ])->find($id);
+
+        if (!$client) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Client not found.',
+                'data' => null,
+            ], 404);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Client fetched successfully.',
+            'data' => $client,
+        ], 200);
+
+    } catch (\Throwable $e) {
+
+        Log::error('Error fetching client', [
+            'client_id' => $id,
+            'error' => $e->getMessage(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Failed to fetch client.',
+            'error' => config('app.debug') ? $e->getMessage() : null,
+            'data' => null,
+        ], 500);
+    }
+}
+
+  public function update(Request $request, $id)
+{
+    try {
+        $client = Client::find($id);
+
+        if (!$client) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Client not found.',
+                'data' => null,
+            ], 404);
+        }
+
+        $data = $request->validate([
+            'organization_id' => 'sometimes|integer|exists:organizations,id',
+
+            'name' => [
+                'sometimes',
+                'required',
+                'string',
+                'max:255',
+                Rule::unique('clients', 'name')
+                    ->where(function ($query) use ($request, $client) {
+                        $organizationId = $request->organization_id
+                            ?? $client->organization_id;
+
+                        return $query->where(
+                            'organization_id',
+                            $organizationId
+                        );
+                    })
+                    ->ignore($client->id),
+            ],
+
+            'email' => 'sometimes|nullable|email|max:255',
+            'phone' => 'sometimes|nullable|string|max:20',
+            'address' => 'sometimes|nullable|string',
+            'website' => 'sometimes|nullable|string|max:255',
+            'status' => 'sometimes|boolean',
+        ]);
+
+        $client->update($data);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Client updated successfully.',
+            'data' => $client->fresh(),
+        ], 200);
+
+    } catch (\Illuminate\Validation\ValidationException $e) {
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Validation failed.',
+            'errors' => $e->errors(),
+            'data' => null,
+        ], 422);
+
+    } catch (\Throwable $e) {
+
+        Log::error('Error updating client', [
+            'client_id' => $id,
+            'error' => $e->getMessage(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Failed to update client.',
+            'error' => config('app.debug') ? $e->getMessage() : null,
+            'data' => null,
+        ], 500);
+    }
+}
+
+public function destroy($id)
+{
+    try {
+        $client = Client::find($id);
+
+        if (!$client) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Client not found.',
+                'data' => null,
+            ], 404);
+        }
+
+        $client->delete();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Client deleted successfully.',
+            'data' => null,
+        ], 200);
+
+    } catch (\Throwable $e) {
+
+        Log::error('Error deleting client', [
+            'client_id' => $id,
+            'error' => $e->getMessage(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Failed to delete client.',
+            'error' => config('app.debug') ? $e->getMessage() : null,
+            'data' => null,
+        ], 500);
+    }
+}
+
+   
+   // Fetch detailed client information
+
+public function viewDetail($id)
+{
+    try {
+        // Fetch client with its related organization, contacts and projects
+        $client = Client::with([
+            'organization',
+            'contacts',
+            'projects',
+        ])->find($id);
+
+        if (!$client) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Client not found.',
+                'data' => [
+                    'client' => null,
+                    'organization' => null,
+                    'contacts' => [],
+                    'projects' => [],
+                ],
+            ], 404);
+        }
+
+        // Calculate project statistics
+        $projects = $client->projects;
+
+        $totalProjects = $projects->count();
+
+        $pendingProjects = $projects
+            ->where('status', 'pending')
+            ->count();
+
+        $ongoingProjects = $projects
+            ->where('status', 'ongoing')
+            ->count();
+
+        $completedProjects = $projects
+            ->where('status', 'completed')
+            ->count();
+
+        $cancelledProjects = $projects
+            ->where('status', 'cancelled')
+            ->count();
+
+        // Calculate total project budget
+        $totalBudget = (float) $projects->sum('budget');
+
+        // Build response
+        $response = [
+            'success' => true,
+            'message' => 'Client details fetched successfully.',
+
+            'data' => [
+                'client' => [
+                    'id' => $client->id,
+                    'name' => $client->name,
+                    'email' => $client->email,
+                    'phone' => $client->phone,
+                    'address' => $client->address,
+                    'website' => $client->website,
+                    'status' => $client->status,
+
+                    // Organization details
+                    'organization' => $client->organization ? [
+                        'id' => $client->organization->id,
+                        'name' => $client->organization->name,
+                        'slug' => $client->organization->slug,
+                    ] : null,
+
+                    // Client contacts
+                    'contacts' => $client->contacts->map(function ($contact) {
+                        return [
+                            'id' => $contact->id,
+                            'name' => $contact->name,
+                            'email' => $contact->email,
+                            'phone' => $contact->phone,
+                            'designation' => $contact->designation,
+                            'is_primary' => $contact->is_primary,
+                        ];
+                    })->values(),
+                    
+                    // Client statistics
+                    'statistics' => [
+                        'total_projects' => $totalProjects,
+                        'pending_projects' => $pendingProjects,
+                        'ongoing_projects' => $ongoingProjects,
+                        'completed_projects' => $completedProjects,
+                        'cancelled_projects' => $cancelledProjects,
+                        'total_budget' => round($totalBudget, 2),
+                    ],
+                ],
+
+                // Project details
+                'projects' => $projects->map(function ($project) {
+                    return [
+                        'id' => $project->id,
+                        'name' => $project->name,
+                        'description' => $project->description,
+                        'status' => $project->status,
+                        'budget' => $project->budget,
+                        'start_date' => $project->start_date,
+                        'end_date' => $project->end_date,
+                    ];
+                })->values(),
+            ],
+
+            'meta' => [
+                'timestamp' => now()->toIso8601String(),
+            ],
+        ];
+
+        return response()->json($response, 200);
 
     } catch (\Throwable $e) {
 
@@ -232,85 +628,145 @@ public function viewDetail(int $id)
 
         return response()->json([
             'success' => false,
-            'message' => 'Failed to fetch client details.',
+            'message' => 'An error occurred while fetching client details.',
             'error' => config('app.debug') ? $e->getMessage() : null,
-            'data' => null,
+            'data' => null  ,
         ], 500);
     }
 }
 
+
 // Fetch client with its organization and organization users
-public function getClientUsersAndOrganizations(int $id)
+
+public function getClientUsersAndOrganizations(Request $request)
 {
     try {
-        $client = $this->clientService
-            ->getClientWithUsersAndOrganization($id);
+        $clientId = (int) $request->route('id');
+
+        if ($clientId <= 0) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Client ID is required.',
+                'organization_users' => [],
+                'organizations' => [],
+            ], 422);
+        }
+
+        $client = Client::query()
+            ->with('organization.users')
+            ->where('id', $clientId)
+            ->first();
+
+        if (!$client) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Client not found.',
+                'organization_users' => [],
+                'organizations' => [],
+            ], 404);
+        }
+
+        $organizations = collect();
+
+        if ($client->organization) {
+            $organizations = collect([$client->organization]);
+        }
+
+        $search = trim((string) $request->get('search', ''));
+
+        if ($search !== '') {
+            $needle = mb_strtolower($search);
+
+            $organizations = $organizations->filter(function ($org) use ($needle) {
+                return str_contains(
+                    mb_strtolower((string) $org->name),
+                    $needle
+                ) || str_contains(
+                    mb_strtolower((string) $org->slug),
+                    $needle
+                );
+            })->values();
+        }
+
+        $organizationUsers = $client->organization
+            ? $client->organization->users
+            : collect();
 
         return response()->json([
             'success' => true,
-            'message' => 'Client and organization users fetched successfully.',
-            'data' => [
-                'client' => new ClientResource($client),
+            'message' => 'Client users and organizations fetched successfully.',
+            'organization_users' => $organizationUsers->map(function ($user) {
+                return [
+                    'id' => $user->id,
+                    'name' => $user->name,
+                    'email' => $user->email,
+                    'membership_status' => $user->pivot->status,
+                    'joined_at' => $user->pivot->joined_at,
+                ];
+            })->values(),
 
-                'organization_users' => $client->organization->users->map(function ($user) {
-                    return [
-                        'id' => $user->id,
-                        'name' => $user->name,
-                        'email' => $user->email,
-                        'membership_status' => $user->pivot->status,
-                        'joined_at' => $user->pivot->joined_at,
-                    ];
-                }),
-            ],
+            'organizations' => $organizations->values(),
         ], 200);
-
-    } catch (ModelNotFoundException $e) {
-
-        return response()->json([
-            'success' => false,
-            'message' => 'Client not found.',
-            'data' => null,
-        ], 404);
 
     } catch (\Throwable $e) {
 
-        Log::error('Error fetching client organization users', [
-            'client_id' => $id,
+        Log::error('Error fetching client users and organizations', [
+            'client_id' => $request->route('id'),
             'error' => $e->getMessage(),
         ]);
 
         return response()->json([
             'success' => false,
-            'message' => 'Failed to fetch client organization users.',
+            'message' => 'Failed to fetch client users and organizations.',
             'error' => config('app.debug') ? $e->getMessage() : null,
-            'data' => null,
+            'organization_users' => [],
+            'organizations' => [],
         ], 500);
     }
 }
 
+
 // Fetch client project completion efficiency
+
 public function getClientEfficiency(int $id)
 {
     try {
-        // First verify that the client exists
-        $this->clientService->getClientById($id);
+        // Find the client
+        $client = Client::find($id);
 
-        // Calculate project efficiency
-        $efficiency = $this->clientService->calculateEfficiency($id);
+        if (!$client) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Client not found.',
+                'data' => null,
+            ], 404);
+        }
+
+        // Fetch all projects belonging to this client
+        $projects = ClientProject::where('client_id', $id);
+
+        // Calculate total projects
+        $totalProjects = $projects->count();
+
+        // Calculate completed projects
+        $completedProjects = (clone $projects)
+            ->where('status', 'completed')
+            ->count();
+
+        // Calculate efficiency percentage
+        $efficiency = $totalProjects > 0
+            ? round(($completedProjects / $totalProjects) * 100, 2)
+            : 0;
 
         return response()->json([
             'success' => true,
             'message' => 'Client efficiency calculated successfully.',
-            'data' => $efficiency,
+            'data' => [
+                'total_projects' => $totalProjects,
+                'completed_projects' => $completedProjects,
+                'efficiency_percentage' => $efficiency,
+            ],
         ], 200);
-
-    } catch (ModelNotFoundException $e) {
-
-        return response()->json([
-            'success' => false,
-            'message' => 'Client not found.',
-            'data' => null,
-        ], 404);
 
     } catch (\Throwable $e) {
 
@@ -327,5 +783,7 @@ public function getClientEfficiency(int $id)
         ], 500);
     }
 }
-}
+
+    }
+
 
