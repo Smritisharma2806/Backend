@@ -6,8 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Models\Client;
 use App\Models\ClientContact;
 use App\Models\ClientProject;
+use App\Http\Resources\ClientResource;
 use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\Log;
+
 
 class ClientController extends Controller
 {
@@ -15,7 +17,7 @@ class ClientController extends Controller
 
     // Find client IDs using contact email
 
-public function findClientIdByContactEmail($email)
+public function findClientIdByContactEmail(string $email)
 {
     try {
         // Validate email format
@@ -67,7 +69,6 @@ public function findClientIdByContactEmail($email)
         ], 500);
     }
 }
-
 
 public function indexWithFilters(Request $request)
 {
@@ -196,19 +197,16 @@ public function indexWithFilters(Request $request)
     }
 }
 
-
-
     // Get all clients
   
-
 public function index(Request $request)
 {
     try {
-        $perPage = $request->get('per_page', 10);
-        $page = (int) $request->get('page', 1);
-        $search = $request->get('search');
-        $mode = $request->get('mode');
-        $organizationId = $request->get('organization_id');
+        $perPage = $request->input('per_page', 10);
+        $page = (int) $request->input('page', 1);
+        $search = $request->input('search');
+        $mode = $request->input('mode');
+        $organizationId = $request->input('organization_id');
 
         // Base query
         $query = Client::with([
@@ -293,8 +291,6 @@ public function index(Request $request)
     }
 }
    
-
-
   public function store(Request $request)
 {
     try {
@@ -353,7 +349,7 @@ public function index(Request $request)
     }
 }
 
-   public function show($id)
+   public function show(int $id)
 {
     try {
         $client = Client::with([
@@ -392,7 +388,7 @@ public function index(Request $request)
     }
 }
 
-  public function update(Request $request, $id)
+  public function update(Request $request, int $id)
 {
     try {
         $client = Client::find($id);
@@ -466,7 +462,7 @@ public function index(Request $request)
     }
 }
 
-public function destroy($id)
+public function destroy(int $id)
 {
     try {
         $client = Client::find($id);
@@ -506,7 +502,7 @@ public function destroy($id)
    
    // Fetch detailed client information
 
-public function viewDetail($id)
+public function viewDetail(int $id)
 {
     try {
         // Fetch client with its related organization, contacts and projects

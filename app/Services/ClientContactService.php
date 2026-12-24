@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\ClientContact;
+use Illuminate\Support\Facades\DB;
 
 class ClientContactService
 {

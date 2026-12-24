@@ -6,6 +6,7 @@ use App\Models\Client;
 use App\Models\ClientProject;
 use App\Models\ClientContact;
 
+
 class ClientService
 {
     // Fetch clients with filters, sorting and pagination
